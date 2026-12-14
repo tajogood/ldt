@@ -760,7 +760,9 @@ def _admin_ok(request: Request, key: str | None = None) -> bool:
         if key and hmac.compare_digest(key, ADMIN_KEY):
             return True
         return hmac.compare_digest(request.cookies.get("ldt_admin", ""), _admin_token())
-    try:                                     # 비밀번호가 없으면 내부 네트워크에서만
+    if access.via_tunnel(request):           # 클라우드플레어 터널로 들어온 외부 접속은 막는다(터널은 127.0.0.1 로 들어옴)
+        return False
+    try:                                     # 비밀번호가 없으면 내부 네트워크(같은 공유기·이 맥)에서만
         ip = ipaddress.ip_address(request.client.host if request.client else "")
         return ip.is_private or ip.is_loopback
     except ValueError:

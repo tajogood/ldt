@@ -49,11 +49,18 @@ def _iso(d: datetime) -> str:
     return d.astimezone(KST).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def via_tunnel(request) -> bool:
+    """클라우드플레어 터널(또는 프록시)을 거쳐 들어온 요청인가 — 터널은 늘 CF-Connecting-IP 를 붙인다."""
+    h = request.headers
+    return bool(h.get("cf-connecting-ip") or h.get("cf-ray") or h.get("x-forwarded-for"))
+
+
 def client_ip(request) -> tuple[str, str | None]:
     ip = request.client.host if request.client else "?"
-    fwd = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
+    h = request.headers
+    fwd = h.get("cf-connecting-ip") or h.get("x-forwarded-for") or h.get("x-real-ip")
     if fwd and (ip.startswith(("127.", "10.", "192.168.", "172.")) or ip in ("::1", "localhost")):
-        ip = fwd.split(",")[0].strip()       # 앞에 프록시(공유기·nginx 등)가 있으면 실제 접속자 주소
+        ip = fwd.split(",")[0].strip()       # 터널·프록시 뒤면 실제 접속자 주소(터널은 늘 127.0.0.1 로 들어오므로)
     return ip, fwd
 
 

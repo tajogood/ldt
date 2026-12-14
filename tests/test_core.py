@@ -773,6 +773,13 @@ def test_access_log_and_admindash(tmp_path, monkeypatch):
     assert "/" in paths and "/api/version" in paths and not any(p.startswith("/static") for p in paths)
     assert "Chrome" in rows[0]["ua"]
     assert (tmp_path / "access.log").read_text().count("\n") >= 2
+    # 비밀번호 없이: 내부망 직접 접속은 열리고, 클라우드플레어 터널(127.0.0.1 + CF 헤더)로 온 외부 접속은 막힌다
+    from app.main import _admin_ok
+    from types import SimpleNamespace as NS
+    local = NS(client=NS(host="192.168.45.57"), headers={}, cookies={})
+    tunnel = NS(client=NS(host="127.0.0.1"), headers={"cf-connecting-ip": "203.0.113.9"}, cookies={})
+    assert _admin_ok(local) and not _admin_ok(tunnel)
+    assert access.client_ip(tunnel)[0] == "203.0.113.9"
     # 비밀번호가 있으면 쿠키 없이는 막히고, 맞는 비밀번호로 열면 쿠키가 생겨 API를 볼 수 있다
     monkeypatch.setattr(M, "ADMIN_KEY", "s3cret")
     c2 = TestClient(M.app)
