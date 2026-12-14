@@ -192,6 +192,24 @@ report_snapshot = Table(
     Index("ix_report_season", "species", "season", "kind"),
 )
 
+# 접속 기록(누가·언제·무엇을) — /admindash 에서 본다. day 는 한국 날짜(집계 키)
+access_log = Table(
+    "access_log", md, _pk(),
+    Column("ts", TS, nullable=False), Column("day", String(10), nullable=False),
+    Column("ip", String(64), nullable=False), Column("fwd", String(200)),
+    Column("method", String(8)), Column("path", String(300)), Column("status", Integer), Column("ms", Integer),
+    Column("page", Boolean, nullable=False, default=False),      # 화면 열기(/, /daily 등) — API 호출과 구분
+    Column("ua", String(300)), Column("referer", String(300)),
+    Index("ix_access_ts", "ts"), Index("ix_access_day", "day"), Index("ix_access_ip", "ip", "ts"),
+)
+
+# 서버 생애 기록: 시작·정상 종료·비정상 종료 추정·멈춤(잠자기)·DB 끊김/복구·오류
+server_event = Table(
+    "server_event", md, _pk(),
+    Column("ts", TS, nullable=False), Column("kind", String(24), nullable=False), Column("message", Text),
+    Index("ix_server_event_ts", "ts"),
+)
+
 collect_log = Table(
     "collect_log", md, _pk(),
     Column("source", String(64), nullable=False),
@@ -199,7 +217,7 @@ collect_log = Table(
     Column("ok", Boolean, nullable=False), Column("rows", Integer), Column("message", Text),
 )
 
-TABLES = {t.name: t for t in (raw_record, event, facility, contact, context_ts, region_stat, geo_cache, region_shape, visit_place, visit_kind, vehicle_visit, vehicle_visit_day, news_item, bird_track, report_snapshot, collect_log)}
+TABLES = {t.name: t for t in (raw_record, event, facility, contact, context_ts, region_stat, geo_cache, region_shape, visit_place, visit_kind, vehicle_visit, vehicle_visit_day, news_item, bird_track, report_snapshot, access_log, server_event, collect_log)}
 CONFLICT = {"event": ["uid"], "facility": ["uid"], "contact": ["uid"],
             "context_ts": ["place", "date", "metric", "source"],
             "region_stat": ["sido", "sigungu", "emd", "species", "metric", "as_of", "source"],

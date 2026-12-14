@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>관리 · 접속과 서버 기록</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --muted:#68707a; --line:#e3e6ea; --red:#B42318; --amber:#B54708;
+          --green:#067647; --blue:#1D4ED8; --gray:#667085; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171a; --card:#1c2024; --ink:#e7e9ec; --muted:#9aa2ab; --line:#2c3238; --red:#F97066; --amber:#FDB022;
+            --green:#47CD89; --blue:#7CA2FF; --gray:#98A2B3; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:16px 20px; border-bottom:1px solid var(--line); background:var(--card); flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .sp { flex:1; }
+  main { padding:16px 20px 40px; display:grid; gap:16px; grid-template-columns: repeat(12, 1fr); max-width:1600px; margin:0 auto; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; grid-column: span 12; min-width:0; }
+  @media (min-width: 1100px) { .half { grid-column: span 6; } }
+  h2 { font-size:15px; margin:0 0 10px; }
+  .muted { color:var(--muted); }
+  .kpis { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:12px; }
+  .kpi { border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+  .kpi span { display:block; color:var(--muted); font-size:12px; }
+  .kpi b { font-size:22px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--card); }
+  td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; }
+  .scroll { max-height:460px; overflow:auto; }
+  .tag { display:inline-block; padding:1px 7px; border-radius:10px; font-size:12px; font-weight:600; color:#fff; white-space:nowrap; }
+  .k-crash, .k-db_down, .k-error { background:var(--red); }
+  .k-pause { background:var(--amber); }
+  .k-db_up { background:var(--green); }
+  .k-start { background:var(--blue); }
+  .k-stop { background:var(--gray); }
+  .ok { color:var(--green); } .bad { color:var(--red); }
+  button, input, select { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:5px 10px; }
+  button { cursor:pointer; }
+  a.ip { color:var(--blue); cursor:pointer; text-decoration:none; }
+  .bars { display:flex; align-items:flex-end; gap:3px; height:150px; padding-top:8px; }
+  .bar { flex:1; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; min-width:0; height:100%; }
+  .bar i { display:block; width:100%; background:var(--blue); border-radius:3px 3px 0 0; min-height:1px; }
+  .bar small { font-size:10px; color:var(--muted); margin-top:3px; white-space:nowrap; }
+  .tools { display:flex; gap:8px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
+  .ua { color:var(--muted); max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .path { max-width:420px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  pre { margin:0; font-size:12px; white-space:pre-wrap; color:var(--muted); }
+  .hint { font-size:12px; color:var(--muted); margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>관리 · 접속과 서버 기록</h1>
+  <span class="muted" id="now"></span>
+  <span class="sp"></span>
+  <label class="muted"><input type="checkbox" id="auto" checked> 1분마다 새로고침</label>
+  <button id="reload">새로고침</button>
+  <a href="/" class="muted">← 대시보드</a>
+</header>
+<main>
+  <section>
+    <div class="kpis" id="kpis"></div>
+  </section>
+
+  <section class="half">
+    <h2>서버 기록 <span class="muted">— 시작·종료·멈춤·DB 끊김·오류</span></h2>
+    <div class="scroll"><table id="events"></table></div>
+    <div class="hint">
+      <b>비정상 종료</b>: 정상 종료 기록 없이 서버가 사라짐(강제 종료·터미널 닫힘·재부팅/전원). ·
+      <b>멈춤</b>: 서버가 몇 분 이상 얼어 있었음(대개 맥 잠자기). ·
+      <b>DB 끊김</b>: Docker나 ldt-db 컨테이너가 꺼짐.
+    </div>
+  </section>
+
+  <section class="half">
+    <h2>일자별 접속 <span class="muted">— 최근 30일 · 막대 = 접속한 IP 수</span></h2>
+    <div class="bars" id="bars"></div>
+    <div class="scroll" style="max-height:220px;margin-top:10px"><table id="daily"></table></div>
+  </section>
+
+  <section class="half">
+    <h2>IP별 접속 <span class="muted">— 최근 7일 · 누르면 아래 목록을 그 IP로 거름</span></h2>
+    <div class="scroll"><table id="ips"></table></div>
+  </section>
+
+  <section class="half">
+    <h2>서버 상태 <span class="muted">— 5분마다 · 최근 4시간</span></h2>
+    <div class="scroll" style="max-height:460px"><pre id="health"></pre></div>
+  </section>
+
+  <section>
+    <h2>최근 접속</h2>
+    <div class="tools">
+      <input id="ipf" placeholder="IP로 거르기">
+      <label class="muted"><input type="checkbox" id="pagesOnly"> 화면 열기만</label>
+      <button id="clear">전체 보기</button>
+      <span class="sp"></span>
+      <span class="muted" id="cnt"></span>
+    </div>
+    <div class="scroll" style="max-height:640px"><table id="recent"></table></div>
+    <div class="tools" style="margin-top:8px"><button id="more">더 보기</button></div>
+  </section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const n = (v) => Number(v || 0).toLocaleString("ko-KR");
+const KIND = { crash: "비정상 종료", pause: "멈춤", db_down: "DB 끊김", db_up: "DB 복구", start: "시작", stop: "정상 종료", error: "오류" };
+let offset = 0, rows = [];
+
+async function get(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  if (r.status === 403) { location.href = "/admindash"; throw new Error("권한 없음"); }
+  return r.json();
+}
+function dur(min) {
+  if (min == null) return "-";
+  const d = Math.floor(min / 1440), h = Math.floor((min % 1440) / 60), m = min % 60;
+  return (d ? `${d}일 ` : "") + (h ? `${h}시간 ` : "") + `${m}분`;
+}
+function browser(ua) {
+  ua = ua || "";
+  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  const br = /Edg\//.test(ua) ? "Edge" : /Whale/.test(ua) ? "Whale" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : /Firefox/.test(ua) ? "Firefox" : /curl|python|bot|spider|crawl/i.test(ua) ? "봇/도구" : "";
+  return [br, os].filter(Boolean).join(" · ") || ua.slice(0, 40);
+}
+
+async function loadSummary() {
+  const S = await get("/api/admin/summary?days=30");
+  $("#now").textContent = `${S.now} 기준`;
+  const T = S.today;
+  $("#kpis").innerHTML = [
+    ["서버 가동", dur(S.uptime_min), `시작 ${S.started || "-"}`, ""],
+    ["DB", S.db_ok ? "정상" : "끊김", S.db_ok ? `마지막 확인 ${S.last_beat || "-"}` : (S.db_error || ""), S.db_ok ? "ok" : "bad"],
+    ["오늘 접속 IP", n(T.ips), `화면 열기 ${n(T.pages)}회`, ""],
+    ["오늘 요청", n(T.req), "API 호출 포함", ""],
+    ["오늘 서버 오류(5xx)", n(T.errors), S.pending ? `저장 대기 ${n(S.pending)}건` : "", T.errors ? "bad" : ""],
+  ].map(([l, v, s, c]) => `<div class="kpi"><span>${l}</span><b class="${c}">${esc(v)}</b><span>${esc(s)}</span></div>`).join("");
+
+  $("#events").innerHTML = S.events.length
+    ? `<tr><th>시각</th><th>구분</th><th>내용</th></tr>` + S.events.map((e) =>
+        `<tr><td style="white-space:nowrap">${esc(e.ts)}</td><td><span class="tag k-${esc(e.kind)}">${esc(KIND[e.kind] || e.kind)}</span></td><td>${esc(e.message)}</td></tr>`).join("")
+    : `<tr><td class="muted">아직 기록이 없습니다.</td></tr>`;
+
+  const max = Math.max(1, ...S.daily.map((d) => d.ips));
+  $("#bars").innerHTML = S.daily.map((d) =>
+    `<div class="bar" title="${d.day} · IP ${d.ips} · 화면 ${d.pages} · 요청 ${d.req}"><i style="height:${(d.ips / max) * 100}%"></i><small>${d.day.slice(8)}</small></div>`).join("")
+    || `<span class="muted">아직 기록이 없습니다.</span>`;
+  $("#daily").innerHTML = `<tr><th>날짜</th><th class="num">접속 IP</th><th class="num">화면 열기</th><th class="num">요청</th></tr>` +
+    [...S.daily].reverse().map((d) => `<tr><td>${d.day}</td><td class="num">${n(d.ips)}</td><td class="num">${n(d.pages)}</td><td class="num">${n(d.req)}</td></tr>`).join("");
+
+  $("#ips").innerHTML = `<tr><th>IP</th><th class="num">화면</th><th class="num">요청</th><th class="num">오류</th><th>처음</th><th>마지막</th></tr>` +
+    S.ips.map((r) => `<tr><td><a class="ip" data-ip="${esc(r.ip)}">${esc(r.ip)}</a></td><td class="num">${n(r.pages)}</td><td class="num">${n(r.req)}</td>` +
+      `<td class="num ${r.errors ? "bad" : ""}">${n(r.errors)}</td><td>${esc(r.first)}</td><td>${esc(r.last)}</td></tr>`).join("");
+
+  $("#health").textContent = S.health.length ? S.health.join("\n") : "아직 기록이 없습니다(서버가 켜지고 5분 뒤부터).";
+}
+
+async function loadRecent(reset = true) {
+  if (reset) { offset = 0; rows = []; }
+  const ip = $("#ipf").value.trim();
+  const q = new URLSearchParams({ limit: 200, offset, pages: $("#pagesOnly").checked ? 1 : 0 });
+  if (ip) q.set("ip", ip);
+  const R = await get(`/api/admin/access?${q}`);
+  rows = rows.concat(R.items);
+  offset += R.items.length;
+  $("#more").style.display = R.items.length < 200 ? "none" : "";
+  $("#cnt").textContent = `${n(rows.length)}건 표시`;
+  $("#recent").innerHTML = `<tr><th>시각</th><th>IP</th><th>요청</th><th class="num">응답</th><th class="num">걸린 시간</th><th>브라우저</th></tr>` +
+    rows.map((r) => `<tr><td style="white-space:nowrap">${esc(r.ts)}</td><td><a class="ip" data-ip="${esc(r.ip)}">${esc(r.ip)}</a></td>` +
+      `<td class="path" title="${esc(r.path)}">${r.page ? "<b>" : ""}${esc(r.method)} ${esc(r.path)}${r.page ? "</b>" : ""}</td>` +
+      `<td class="num ${r.status >= 500 ? "bad" : ""}">${r.status}</td><td class="num">${n(r.ms)}ms</td>` +
+      `<td class="ua" title="${esc(r.ua)}">${esc(browser(r.ua))}</td></tr>`).join("");
+}
+
+async function loadAll() {
+  try { await Promise.all([loadSummary(), loadRecent()]); }
+  catch (e) { $("#now").textContent = `불러오지 못했습니다: ${e.message} — 서버가 꺼졌을 수 있습니다`; }
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a.ip");
+  if (a) { $("#ipf").value = a.dataset.ip; loadRecent(); $("#recent").scrollIntoView({ behavior: "smooth", block: "start" }); }
+});
+$("#reload").onclick = loadAll;
+$("#more").onclick = () => loadRecent(false);
+$("#clear").onclick = () => { $("#ipf").value = ""; $("#pagesOnly").checked = false; loadRecent(); };
+$("#ipf").addEventListener("keydown", (e) => { if (e.key === "Enter") loadRecent(); });
+$("#pagesOnly").onchange = () => loadRecent();
+setInterval(() => { if ($("#auto").checked && !document.hidden) loadSummary().catch(() => {}); }, 60000);
+loadAll();
+</script>
+</body>
+</html>

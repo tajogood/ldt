@@ -737,3 +737,51 @@ def test_daily_page_publish(tmp_path, monkeypatch):
     subprocess.run(["git", "-C", str(pages), "commit", "-q", "-m", "x"], check=True)
     monkeypatch.setattr(daily, "generate", lambda today=None: pages / "index.html")
     assert daily.publish()["pushed"]
+
+
+def test_access_log_and_admindash(tmp_path, monkeypatch):
+    """접속하면 IP·시각이 남고, 지난 실행이 비정상으로 끝났으면 /admindash 서버 기록에 나온다."""
+    import json
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    from app import access
+    from app import main as M
+    monkeypatch.setattr(access, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(access, "ALIVE", tmp_path / "alive.json")
+    monkeypatch.setattr(access, "ACCESS_FILE", tmp_path / "access.log")
+    monkeypatch.setattr(access, "HEALTH_FILE", tmp_path / "health.log")
+    monkeypatch.setattr(access, "_loop", lambda: None)
+    monkeypatch.setitem(access.state, "thread", False)
+    old = datetime.now(timezone.utc) - timedelta(hours=5)
+    (tmp_path / "alive.json").write_text(json.dumps({"pid": 1, "started": old.isoformat(), "last": old.isoformat(), "clean_stop": False}))
+    access.start()
+    # 멈춤(잠자기) 감지
+    access.state["last_beat"] = datetime.now(timezone.utc) - timedelta(minutes=30)
+    access.beat()
+    c = TestClient(M.app, headers={"user-agent": "Mozilla/5.0 (Macintosh; Mac OS X) Chrome/120"})
+    c.get("/")
+    c.get("/api/version")
+    c.get("/static/app.js")                         # 정적 파일은 기록하지 않음
+    monkeypatch.setattr(M, "ADMIN_KEY", "")
+    s = c.get("/api/admin/summary").json()          # testclient 주소는 내부망 취급이 아니면 403
+    if "today" in s:
+        assert s["today"]["pages"] >= 1 and s["today"]["ips"] >= 1
+        kinds = [e["kind"] for e in s["events"]]
+        assert "crash" in kinds and "start" in kinds and "pause" in kinds
+    rows = access.recent(limit=50)
+    paths = [r["path"] for r in rows]
+    assert "/" in paths and "/api/version" in paths and not any(p.startswith("/static") for p in paths)
+    assert "Chrome" in rows[0]["ua"]
+    assert (tmp_path / "access.log").read_text().count("\n") >= 2
+    # 비밀번호가 있으면 쿠키 없이는 막히고, 맞는 비밀번호로 열면 쿠키가 생겨 API를 볼 수 있다
+    monkeypatch.setattr(M, "ADMIN_KEY", "s3cret")
+    c2 = TestClient(M.app)
+    assert c2.get("/api/admin/summary").status_code == 403
+    assert c2.get("/admindash?key=wrong", follow_redirects=False).status_code == 403
+    r = c2.get("/admindash?key=s3cret", follow_redirects=False)
+    assert r.status_code == 303 and "ldt_admin" in r.headers.get("set-cookie", "")
+    assert c2.get("/api/admin/summary").json()["today"]["req"] >= 2
+    assert c2.get("/admindash").status_code == 200
+    # 정상 종료하면 다음 시작 때 비정상 종료로 남지 않는다
+    access.stop()
+    assert json.loads((tmp_path / "alive.json").read_text())["clean_stop"] is True

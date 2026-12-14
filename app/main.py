@@ -5,18 +5,22 @@
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import ipaddress
 import json
+import time
 from datetime import date, timedelta
 
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import analysis, assoc, birds, collect, daily, db, explore, freshness, history, news, report, scheduler, wild
+from . import access, analysis, assoc, birds, collect, daily, db, explore, freshness, history, news, report, scheduler, wild
 from . import weather as weather_bf      # 과거 기온 백필(아래 /api/weather 함수 이름과 겹치지 않게)
-from .settings import VWORLD_KEY, WEB_DIR
+from .settings import ADMIN_KEY, VWORLD_KEY, WEB_DIR
 from .species import SPECIES, disease_code
 
 app = FastAPI(title="가축질병 추적 시스템 / Livestock Disease Tracker", version="0.6.0")
@@ -41,6 +45,7 @@ def _start_auto_collect():
     import faulthandler
     faulthandler.cancel_dump_traceback_later()   # 정상적으로 켜졌으니 '멈춤 진단' 취소
     print("앱 준비 완료", flush=True)
+    access.start()       # 접속 기록·서버 생애 기록(/admindash)
     scheduler.start()
     news.start()      # 뉴스 5분 · 공지 30분마다(NEWS_MONITOR=0 이면 꺼짐)
     daily.start()        # 오늘의 현황 페이지(매일 08:00, GitHub Pages)
@@ -55,6 +60,11 @@ def _start_auto_collect():
             birds.load()
     except Exception:
         pass
+
+
+@app.on_event("shutdown")
+def _stopping():
+    access.stop()
 
 
 def _season_start() -> str:
@@ -740,6 +750,53 @@ def add_event(ev: EventIn):
     return {"id": new_id}
 
 
+# ── 관리 화면: 접속 기록 · 서버 기록 ───────────────────────────────────
+def _admin_token() -> str:
+    return hashlib.sha256(("ldt-admin:" + ADMIN_KEY).encode()).hexdigest()
+
+
+def _admin_ok(request: Request, key: str | None = None) -> bool:
+    if ADMIN_KEY:
+        if key and hmac.compare_digest(key, ADMIN_KEY):
+            return True
+        return hmac.compare_digest(request.cookies.get("ldt_admin", ""), _admin_token())
+    try:                                     # 비밀번호가 없으면 내부 네트워크에서만
+        ip = ipaddress.ip_address(request.client.host if request.client else "")
+        return ip.is_private or ip.is_loopback
+    except ValueError:
+        return False
+
+
+def _admin_guard(request: Request) -> None:
+    if not _admin_ok(request):
+        raise HTTPException(403, "관리 화면 권한이 없습니다")
+
+
+@app.get("/admindash")
+def admindash(request: Request, key: str | None = None):
+    if not _admin_ok(request, key):
+        return HTMLResponse("<!doctype html><meta charset=utf-8><title>관리</title><body style='font-family:sans-serif;padding:40px'>"
+                            "<h3>관리 화면</h3><form><input name=key type=password placeholder='관리 비밀번호' autofocus> "
+                            "<button>열기</button></form></body>", status_code=403)
+    if ADMIN_KEY and key:                    # 비밀번호가 주소창에 남지 않게 쿠키만 두고 다시 연다
+        resp = RedirectResponse("/admindash", status_code=303)
+        resp.set_cookie("ldt_admin", _admin_token(), httponly=True, samesite="lax", max_age=30 * 86400)
+        return resp
+    return FileResponse(WEB_DIR / "admin.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/admin/summary")
+def admin_summary(request: Request, days: int = 30):
+    _admin_guard(request)
+    return access.summary(min(max(days, 1), 180))
+
+
+@app.get("/api/admin/access")
+def admin_access(request: Request, ip: str | None = None, limit: int = 200, offset: int = 0, pages: int = 0):
+    _admin_guard(request)
+    return {"items": access.recent(ip or None, limit, offset, bool(pages))}
+
+
 def _asset_ver() -> str:
     """화면 파일(js·css)이 바뀌면 값이 바뀜 → 브라우저가 예전 파일을 캐시에서 쓰지 않게 주소에 붙인다."""
     return str(int(max((WEB_DIR / f).stat().st_mtime for f in ("app.js", "i18n.js", "style.css", "report.js"))))
@@ -756,7 +813,14 @@ def index():
 
 @app.middleware("http")
 async def _no_stale_assets(request, call_next):
-    resp = await call_next(request)
+    t0 = time.perf_counter()
+    try:
+        resp = await call_next(request)
+    except Exception as e:                      # 처리 중 터진 오류도 접속 기록·서버 기록에 남긴다
+        access.record(request, 500, int((time.perf_counter() - t0) * 1000))
+        access.error(request, e)
+        raise
+    access.record(request, resp.status_code, int((time.perf_counter() - t0) * 1000))
     if request.url.path.startswith("/static/") or request.url.path == "/config.js":
         resp.headers["Cache-Control"] = "no-cache"      # 바뀌었는지 매번 확인(안 바뀌면 304로 빠름)
     return resp
